@@ -15,10 +15,18 @@ const MAX_CONFIG_CONTRACT: usize = 100;
 const MAX_FIELD_NAME: usize = 100;
 
 pub fn is_secret_field_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase().replace(['_', '-'], "");
     ["apikey", "password", "token", "secret"]
         .iter()
         .any(|needle| lower.contains(needle))
+}
+
+pub(crate) fn has_non_empty_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -535,12 +543,8 @@ fn validate_fields(
                 existing
                     .iter()
                     .find(|field| field.name.eq_ignore_ascii_case(name))
-                    .and_then(|field| match &field.value {
-                        Value::String(stored) if !stored.is_empty() => {
-                            Some(Value::String(stored.clone()))
-                        }
-                        _ => None,
-                    })
+                    .filter(|field| has_non_empty_value(&field.value))
+                    .map(|field| field.value.clone())
             });
             match preserved {
                 Some(stored) => value = stored,
@@ -577,6 +581,9 @@ mod tests {
         for name in [
             "apiKey",
             "apikey",
+            "api_key",
+            "api-key",
+            "X-API-Key",
             "password",
             "passWord",
             "token",

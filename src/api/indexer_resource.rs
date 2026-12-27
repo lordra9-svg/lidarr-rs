@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::models::{Indexer, IndexerField};
-use crate::services::indexers::{MASKED_SECRET, is_secret_field_name};
+use crate::services::indexers::{MASKED_SECRET, has_non_empty_value, is_secret_field_name};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,8 +109,8 @@ pub(crate) fn mask_fields(fields: &[IndexerField]) -> Vec<IndexerField> {
     fields
         .iter()
         .map(|field| {
-            let should_mask = is_secret_field_name(&field.name)
-                && matches!(&field.value, Value::String(value) if !value.is_empty());
+            let should_mask =
+                is_secret_field_name(&field.name) && has_non_empty_value(&field.value);
             if should_mask {
                 IndexerField {
                     order: field.order,
@@ -159,11 +159,29 @@ mod tests {
                 name: "password".to_string(),
                 value: json!(""),
             },
+            IndexerField {
+                order: 3,
+                name: "api_key".to_string(),
+                value: json!(12345),
+            },
+            IndexerField {
+                order: 4,
+                name: "api-key".to_string(),
+                value: json!({"nested": true}),
+            },
+            IndexerField {
+                order: 5,
+                name: "token".to_string(),
+                value: Value::Null,
+            },
         ];
 
         let masked = mask_fields(&fields);
         assert_eq!(masked[0].value, json!("http://example.invalid/"));
         assert_eq!(masked[1].value, json!(MASKED_SECRET));
         assert_eq!(masked[2].value, json!(""));
+        assert_eq!(masked[3].value, json!(MASKED_SECRET));
+        assert_eq!(masked[4].value, json!(MASKED_SECRET));
+        assert_eq!(masked[5].value, Value::Null);
     }
 }
