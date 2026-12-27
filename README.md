@@ -13,7 +13,12 @@ Implemented so far:
 - `GET /api/v1/album` (optional `artistId` filter) and `POST /api/v1/album`
 - `GET /api/v1/album/{id}`, `PUT /api/v1/album/{id}`, `DELETE /api/v1/album/{id}`
 - `GET /api/v1/queue` (empty Lidarr paging envelope)
-- Lidarr v1 style `ArtistResource` and `AlbumResource` responses with validation failure arrays
+- `GET /api/v1/indexer`, `POST /api/v1/indexer`, `GET /api/v1/indexer/{id}`,
+  `PUT /api/v1/indexer/{id}`, `DELETE /api/v1/indexer/{id}`,
+  `GET /api/v1/indexer/schema`, and `POST /api/v1/indexer/test` for
+  Prowlarr-style Newznab/Torznab provider sync (secrets are masked on output)
+- Lidarr v1 style `ArtistResource`, `AlbumResource`, and `IndexerResource`
+  responses with validation failure arrays
 
 First-run setup and session auth are lidarr-rs extensions under
 `/api/v1/auth`: `status`, `setup`, `login`, `logout`, and `me`. All other
@@ -32,6 +37,7 @@ Implemented:
 - Lidarr v1-compatible artist and album CRUD with 201/202 status codes and `Location` headers
 - System status resource compatible with Lidarr v1
 - Empty queue paging envelope
+- Provider-style indexer CRUD, schema templates, secret masking, and test endpoint
 - Session-cookie and API-key authentication with first-run setup
 - Integration tests covering the API
 
@@ -40,7 +46,7 @@ Planned:
 - MusicBrainz metadata lookup and refresh
 - More Lidarr v1 resources: `rootfolder`, `qualityprofile`, `metadataprofile`, `tag`, `history`, `command`
 - Track and release modeling
-- Indexers and download clients
+- Download clients
 - Import pipeline, file organization, naming configuration, and scheduler/task queue
 
 ## Run
@@ -90,6 +96,14 @@ PUT    /api/v1/album/{id}
 DELETE /api/v1/album/{id}
 
 GET    /api/v1/queue
+
+GET    /api/v1/indexer
+POST   /api/v1/indexer
+GET    /api/v1/indexer/schema
+POST   /api/v1/indexer/test
+GET    /api/v1/indexer/{id}
+PUT    /api/v1/indexer/{id}
+DELETE /api/v1/indexer/{id}
 ```
 
 Example:
