@@ -16,7 +16,8 @@ Implemented so far:
 - `GET /api/v1/indexer`, `POST /api/v1/indexer`, `GET /api/v1/indexer/{id}`,
   `PUT /api/v1/indexer/{id}`, `DELETE /api/v1/indexer/{id}`,
   `GET /api/v1/indexer/schema`, and `POST /api/v1/indexer/test` for
-  Prowlarr-style Newznab/Torznab provider sync (secrets are masked on output)
+  Prowlarr-style Newznab/Torznab provider sync (secret-like fields, including
+  `_`/`-` name variants, are masked on output when non-empty)
 - Lidarr v1 style `ArtistResource`, `AlbumResource`, and `IndexerResource`
   responses with validation failure arrays
 
@@ -37,7 +38,8 @@ Implemented:
 - Lidarr v1-compatible artist and album CRUD with 201/202 status codes and `Location` headers
 - System status resource compatible with Lidarr v1
 - Empty queue paging envelope
-- Provider-style indexer CRUD, schema templates, secret masking, and test endpoint
+- Provider-style indexer CRUD, schema templates, secret masking (secret-like
+  names, including `_`/`-` variants, with any non-empty value), and test endpoint
 - Session-cookie and API-key authentication with first-run setup
 - Integration tests covering the API
 

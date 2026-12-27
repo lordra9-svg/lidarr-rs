@@ -14,8 +14,24 @@ const MAX_IMPLEMENTATION: usize = 100;
 const MAX_CONFIG_CONTRACT: usize = 100;
 const MAX_FIELD_NAME: usize = 100;
 
+fn normalized_field_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['_', '-'], "")
+}
+
+fn find_matching_field<'a>(fields: &'a [IndexerField], name: &str) -> Option<&'a IndexerField> {
+    fields
+        .iter()
+        .find(|field| field.name.eq_ignore_ascii_case(name))
+        .or_else(|| {
+            let normalized = normalized_field_name(name);
+            fields
+                .iter()
+                .find(|field| normalized_field_name(&field.name) == normalized)
+        })
+}
+
 pub fn is_secret_field_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase().replace(['_', '-'], "");
+    let lower = normalized_field_name(name);
     ["apikey", "password", "token", "secret"]
         .iter()
         .any(|needle| lower.contains(needle))
@@ -540,9 +556,7 @@ fn validate_fields(
         let mut value = object.get("value").cloned().unwrap_or(Value::Null);
         if is_secret_field_name(name) && value.as_str() == Some(MASKED_SECRET) {
             let preserved = existing.and_then(|existing| {
-                existing
-                    .iter()
-                    .find(|field| field.name.eq_ignore_ascii_case(name))
+                find_matching_field(existing, name)
                     .filter(|field| has_non_empty_value(&field.value))
                     .map(|field| field.value.clone())
             });
@@ -596,6 +610,22 @@ mod tests {
         for name in ["baseUrl", "apiPath", "categories", "name"] {
             assert!(!is_secret_field_name(name), "{name} should not be secret");
         }
+    }
+
+    #[test]
+    fn masked_placeholder_restores_non_string_secret_with_normalized_name() {
+        let raw = vec![serde_json::json!({
+            "name": "apiKey",
+            "value": MASKED_SECRET
+        })];
+        let existing = vec![IndexerField {
+            order: 0,
+            name: "api_key".to_string(),
+            value: serde_json::json!({"nested": true}),
+        }];
+
+        let fields = validate_fields(&raw, Some(&existing)).unwrap();
+        assert_eq!(fields[0].value, serde_json::json!({"nested": true}));
     }
 
     struct RacingRepository {
