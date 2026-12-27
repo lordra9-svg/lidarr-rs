@@ -862,6 +862,40 @@ async fn indexer_masking_and_placeholder_rules() {
 }
 
 #[tokio::test]
+async fn indexer_rejects_generated_config_contract_over_limit() {
+    let app = test_app().await;
+    let implementation = "a".repeat(100);
+    let body = serde_json::json!({
+        "name": "Long Implementation",
+        "implementation": implementation,
+        "fields": [{"name": "baseUrl", "value": "http://example.invalid"}]
+    })
+    .to_string();
+    let create = post_json(&app, "/api/v1/indexer", body.clone()).await;
+    assert_eq!(create.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(create).await;
+    assert!(errors.as_array().unwrap().iter().any(|error| {
+        error["propertyName"] == "configContract"
+            && error["errorMessage"] == "ConfigContract must not exceed 100 characters"
+    }));
+
+    let probe = post_json(&app, "/api/v1/indexer/test", body.clone()).await;
+    assert_eq!(probe.status(), StatusCode::BAD_REQUEST);
+
+    let explicit = serde_json::json!({
+        "name": "Long Implementation",
+        "implementation": implementation,
+        "configContract": "CustomSettings",
+        "fields": [{"name": "baseUrl", "value": "http://example.invalid"}]
+    })
+    .to_string();
+    let created = post_json(&app, "/api/v1/indexer", explicit).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = response_json(created).await;
+    assert_eq!(created["configContract"], "CustomSettings");
+}
+
+#[tokio::test]
 async fn indexer_validation_errors_use_failure_arrays() {
     let app = test_app().await;
 

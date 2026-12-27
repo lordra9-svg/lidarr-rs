@@ -21,7 +21,7 @@ pub fn is_secret_field_name(name: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct IndexerInputData {
     pub id: Option<i64>,
     pub name: Option<String>,
@@ -83,29 +83,53 @@ impl IndexerService {
     }
 
     pub async fn update(&self, id: i64, input: IndexerInputData) -> Result<Indexer, ServiceError> {
-        let existing = self.get(id).await?;
-        let updated = self.build_updated(&existing, input).await?;
-        let name = updated.name.clone();
-        let changes = IndexerChanges {
-            name: Some(updated.name),
-            implementation: Some(updated.implementation),
-            config_contract: Some(updated.config_contract),
-            enable_rss: Some(updated.enable_rss),
-            enable_automatic_search: Some(updated.enable_automatic_search),
-            enable_interactive_search: Some(updated.enable_interactive_search),
-            priority: Some(updated.priority),
-            download_client_id: Some(updated.download_client_id),
-            tags: Some(updated.tags),
-            fields: Some(updated.fields),
-            updated_at: updated.updated_at,
-        };
+        const MAX_ATTEMPTS: usize = 5;
 
-        match self.repository.update(id, changes).await {
-            Ok(Some(indexer)) => Ok(indexer),
-            Ok(None) => Err(ServiceError::NotFound(format!("indexer {id}"))),
-            Err(RepositoryError::Conflict) => Err(name_conflict(&name)),
-            Err(error) => Err(error.into()),
+        for attempt in 0..MAX_ATTEMPTS {
+            let existing = self.get(id).await?;
+            let updated = self.build_updated(&existing, input.clone()).await?;
+            let name = updated.name.clone();
+            let expected_fields = serde_json::to_string(&existing.fields).map_err(|error| {
+                ServiceError::Internal(anyhow::anyhow!("serializing indexer fields: {error}"))
+            })?;
+            let changes = IndexerChanges {
+                name: Some(updated.name),
+                implementation: Some(updated.implementation),
+                config_contract: Some(updated.config_contract),
+                enable_rss: Some(updated.enable_rss),
+                enable_automatic_search: Some(updated.enable_automatic_search),
+                enable_interactive_search: Some(updated.enable_interactive_search),
+                priority: Some(updated.priority),
+                download_client_id: Some(updated.download_client_id),
+                tags: Some(updated.tags),
+                fields: Some(updated.fields),
+                updated_at: updated.updated_at,
+            };
+
+            match self
+                .repository
+                .update(id, changes, expected_fields, existing.updated_at.clone())
+                .await
+            {
+                Ok(Some(indexer)) => return Ok(indexer),
+                Ok(None) => {
+                    if self.repository.get(id).await?.is_none() {
+                        return Err(ServiceError::NotFound(format!("indexer {id}")));
+                    }
+                    if attempt + 1 == MAX_ATTEMPTS {
+                        return Err(ServiceError::Conflict(
+                            "indexer was changed concurrently; retry the update".to_string(),
+                        ));
+                    }
+                }
+                Err(RepositoryError::Conflict) => return Err(name_conflict(&name)),
+                Err(error) => return Err(error.into()),
+            }
         }
+
+        Err(ServiceError::Conflict(
+            "indexer was changed concurrently; retry the update".to_string(),
+        ))
     }
 
     pub async fn delete(&self, id: i64) -> Result<(), ServiceError> {
@@ -165,12 +189,19 @@ impl IndexerService {
                     None
                 }
             },
-            None => Some(
-                implementation
-                    .as_deref()
-                    .map(|implementation| format!("{implementation}Settings"))
-                    .unwrap_or_default(),
-            ),
+            None => match implementation.as_deref() {
+                Some(implementation) => {
+                    let contract = format!("{implementation}Settings");
+                    match validate_config_contract(&contract) {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            errors.push(error);
+                            None
+                        }
+                    }
+                }
+                None => Some(String::new()),
+            },
         };
 
         let priority = match validate_priority(input.priority.unwrap_or(25)) {
@@ -558,5 +589,129 @@ mod tests {
         for name in ["baseUrl", "apiPath", "categories", "name"] {
             assert!(!is_secret_field_name(name), "{name} should not be secret");
         }
+    }
+
+    struct RacingRepository {
+        inner: Arc<dyn IndexerRepository>,
+        raced: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl IndexerRepository for RacingRepository {
+        async fn list(&self) -> Result<Vec<Indexer>, RepositoryError> {
+            self.inner.list().await
+        }
+
+        async fn get(&self, id: i64) -> Result<Option<Indexer>, RepositoryError> {
+            let snapshot = self.inner.get(id).await?;
+            if !self.raced.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(existing) = snapshot.as_ref()
+            {
+                let mut fields = existing.fields.clone();
+                for field in &mut fields {
+                    if field.name.eq_ignore_ascii_case("apiKey") {
+                        field.value = Value::String("new-key".to_string());
+                    }
+                }
+                let expected_fields = serde_json::to_string(&existing.fields)
+                    .map_err(|error| RepositoryError::Internal(error.into()))?;
+                let changes = IndexerChanges {
+                    name: None,
+                    implementation: None,
+                    config_contract: None,
+                    enable_rss: None,
+                    enable_automatic_search: None,
+                    enable_interactive_search: None,
+                    priority: None,
+                    download_client_id: None,
+                    tags: None,
+                    fields: Some(fields),
+                    updated_at: now_rfc3339(),
+                };
+                self.inner
+                    .update(id, changes, expected_fields, existing.updated_at.clone())
+                    .await?;
+            }
+            Ok(snapshot)
+        }
+
+        async fn get_by_name(&self, name: &str) -> Result<Option<Indexer>, RepositoryError> {
+            self.inner.get_by_name(name).await
+        }
+
+        async fn create(&self, indexer: NewIndexer) -> Result<Indexer, RepositoryError> {
+            self.inner.create(indexer).await
+        }
+
+        async fn update(
+            &self,
+            id: i64,
+            changes: IndexerChanges,
+            expected_fields: String,
+            expected_updated_at: String,
+        ) -> Result<Option<Indexer>, RepositoryError> {
+            self.inner
+                .update(id, changes, expected_fields, expected_updated_at)
+                .await
+        }
+
+        async fn delete(&self, id: i64) -> Result<bool, RepositoryError> {
+            self.inner.delete(id).await
+        }
+    }
+
+    #[tokio::test]
+    async fn masked_update_retries_when_secret_changes_concurrently() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let inner: Arc<dyn IndexerRepository> = Arc::new(
+            crate::repositories::sqlite::SqliteIndexerRepository::new(pool),
+        );
+        let racing: Arc<dyn IndexerRepository> = Arc::new(RacingRepository {
+            inner: inner.clone(),
+            raced: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = IndexerService::new(racing);
+        let created = service
+            .create(IndexerInputData {
+                name: Some("Racing Indexer".to_string()),
+                implementation: Some("Newznab".to_string()),
+                fields: Some(vec![
+                    serde_json::json!({"name": "baseUrl", "value": "http://example.invalid"}),
+                    serde_json::json!({"name": "apiKey", "value": "old-key"}),
+                ]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let updated = service
+            .update(
+                created.id,
+                IndexerInputData {
+                    fields: Some(vec![
+                        serde_json::json!({"name": "baseUrl", "value": "http://example.invalid"}),
+                        serde_json::json!({"name": "apiKey", "value": MASKED_SECRET}),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let key = updated
+            .fields
+            .iter()
+            .find(|field| field.name == "apiKey")
+            .unwrap()
+            .value
+            .clone();
+        assert_eq!(key, Value::String("new-key".to_string()));
+        let stored = inner.get(created.id).await.unwrap().unwrap();
+        let stored_key = stored
+            .fields
+            .iter()
+            .find(|field| field.name == "apiKey")
+            .unwrap()
+            .value
+            .clone();
+        assert_eq!(stored_key, Value::String("new-key".to_string()));
     }
 }
