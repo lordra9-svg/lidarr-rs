@@ -1,11 +1,13 @@
 mod albums;
 mod artists;
 mod auth;
+mod indexers;
 mod rows;
 
 pub use albums::SqliteAlbumRepository;
 pub use artists::SqliteArtistRepository;
 pub use auth::SqliteAuthRepository;
+pub use indexers::SqliteIndexerRepository;
 
 use crate::repositories::RepositoryError;
 

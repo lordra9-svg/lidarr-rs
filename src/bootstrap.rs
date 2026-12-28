@@ -5,10 +5,10 @@ use time::OffsetDateTime;
 
 use crate::repositories::auth::AuthRepository;
 use crate::repositories::sqlite::{
-    SqliteAlbumRepository, SqliteArtistRepository, SqliteAuthRepository,
+    SqliteAlbumRepository, SqliteArtistRepository, SqliteAuthRepository, SqliteIndexerRepository,
 };
-use crate::repositories::{AlbumRepository, ArtistRepository};
-use crate::services::{AlbumService, ArtistService, AuthService};
+use crate::repositories::{AlbumRepository, ArtistRepository, IndexerRepository};
+use crate::services::{AlbumService, ArtistService, AuthService, IndexerService};
 use crate::state::AppState;
 
 pub async fn sqlite_state(
@@ -25,15 +25,19 @@ pub async fn sqlite_state(
         Arc::new(SqliteArtistRepository::new(pool.clone()));
     let album_repository: Arc<dyn AlbumRepository> =
         Arc::new(SqliteAlbumRepository::new(pool.clone()));
+    let indexer_repository: Arc<dyn IndexerRepository> =
+        Arc::new(SqliteIndexerRepository::new(pool.clone()));
     let auth_repository: Arc<dyn AuthRepository> = Arc::new(SqliteAuthRepository::new(pool));
 
     let artists = Arc::new(ArtistService::new(artist_repository.clone()));
     let albums = Arc::new(AlbumService::new(album_repository, artist_repository));
+    let indexers = Arc::new(IndexerService::new(indexer_repository));
     let auth = Arc::new(AuthService::new(auth_repository, api_key, secure_cookies));
 
     AppState::new(
         artists,
         albums,
+        indexers,
         auth,
         OffsetDateTime::now_utc(),
         migration_version,
