@@ -1,10 +1,12 @@
 pub mod albums;
 pub mod artists;
 pub mod auth;
+pub mod indexers;
 
 pub use albums::AlbumService;
 pub use artists::ArtistService;
 pub use auth::{AuthService, AuthStatus, AuthUser};
+pub use indexers::IndexerService;
 
 use serde::Serialize;
 use time::OffsetDateTime;
