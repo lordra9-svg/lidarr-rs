@@ -4,6 +4,8 @@ pub mod artist_resource;
 pub mod artists;
 pub mod auth;
 pub mod dto;
+pub mod indexer_resource;
+pub mod indexers;
 pub mod queue;
 pub mod system;
 
@@ -35,6 +37,15 @@ pub fn protected_router() -> Router<AppState> {
         .route(
             "/album/{id}",
             get(albums::get).put(albums::update).delete(albums::delete),
+        )
+        .route("/indexer", get(indexers::list).post(indexers::create))
+        .route("/indexer/schema", get(indexers::schema))
+        .route("/indexer/test", post(indexers::test))
+        .route(
+            "/indexer/{id}",
+            get(indexers::get)
+                .put(indexers::update)
+                .delete(indexers::delete),
         )
         .route("/queue", get(queue::list))
 }

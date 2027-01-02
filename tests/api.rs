@@ -55,7 +55,7 @@ async fn system_status_matches_lidarr_v1_resource() {
     assert_eq!(body["authentication"], "forms");
     assert_eq!(body["mode"], "console");
     assert_eq!(body["runtimeName"], "rust");
-    assert_eq!(body["migrationVersion"], 2);
+    assert_eq!(body["migrationVersion"], 3);
     assert_eq!(body["isLinux"], cfg!(target_os = "linux"));
     assert!(body["startTime"].is_string());
     assert!(body["packageVersion"].is_string());
@@ -571,4 +571,609 @@ async fn auth_setup_login_and_protected_routes() {
         .await
         .unwrap();
     assert_eq!(api_key_response.status(), StatusCode::OK);
+}
+
+fn prowlarr_indexer_body(name: &str, implementation: &str, api_key: &str) -> String {
+    serde_json::json!({
+        "id": 0,
+        "name": name,
+        "fields": [
+            {"order": 0, "name": "baseUrl", "value": "http://prowlarr:9696/1/"},
+            {"order": 1, "name": "apiPath", "value": "/api"},
+            {"order": 2, "name": "apiKey", "value": api_key},
+            {"order": 3, "name": "categories", "value": [2000, 5000]}
+        ],
+        "implementationName": implementation,
+        "implementation": implementation,
+        "configContract": format!("{implementation}Settings"),
+        "infoLink": "",
+        "tags": [],
+        "presets": [],
+        "enableRss": true,
+        "enableAutomaticSearch": true,
+        "enableInteractiveSearch": true,
+        "supportsRss": true,
+        "supportsSearch": true,
+        "protocol": "usenet",
+        "priority": 25,
+        "downloadClientId": 0,
+        "added": "2026-12-27T04:00:00Z"
+    })
+    .to_string()
+}
+
+async fn post_json(app: &axum::Router, uri: &str, body: String) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            authed(Request::post(uri))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn put_json(app: &axum::Router, uri: &str, body: String) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            authed(Request::put(uri))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn get_request(app: &axum::Router, uri: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            authed(Request::builder())
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn delete_request(app: &axum::Router, uri: &str) -> axum::response::Response {
+    app.clone()
+        .oneshot(authed(Request::delete(uri)).body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn indexer_crud_lifecycle_uses_provider_api() {
+    let app = test_app().await;
+    let create = post_json(
+        &app,
+        "/api/v1/indexer?forceSave=true",
+        prowlarr_indexer_body("NZB A (Prowlarr)", "Newznab", "secret-value"),
+    )
+    .await;
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let location = create
+        .headers()
+        .get(header::LOCATION)
+        .expect("location header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let body = response_json(create).await;
+    let id = body["id"].as_i64().unwrap();
+    assert_eq!(location, format!("/api/v1/indexer/{id}"));
+    assert_eq!(body["name"], "NZB A (Prowlarr)");
+    assert_eq!(body["implementationName"], "Newznab");
+    assert_eq!(body["implementation"], "Newznab");
+    assert_eq!(body["configContract"], "NewznabSettings");
+    assert_eq!(body["protocol"], "usenet");
+    assert_eq!(body["infoLink"], "");
+    assert_eq!(body["tags"], serde_json::json!([]));
+    assert_eq!(body["presets"], serde_json::json!([]));
+    assert_eq!(body["enableRss"], true);
+    assert_eq!(body["enableAutomaticSearch"], true);
+    assert_eq!(body["enableInteractiveSearch"], true);
+    assert_eq!(body["supportsRss"], true);
+    assert_eq!(body["supportsSearch"], true);
+    assert_eq!(body["priority"], 25);
+    assert_eq!(body["downloadClientId"], 0);
+    assert!(body["added"].is_string());
+    let fields = body["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields[0]["name"], "baseUrl");
+    assert_eq!(fields[0]["value"], "http://prowlarr:9696/1/");
+    assert_eq!(fields[2]["name"], "apiKey");
+    assert_eq!(fields[2]["value"], "********");
+    assert_eq!(fields[3]["value"], serde_json::json!([2000, 5000]));
+
+    let fetched = get_request(&app, &format!("/api/v1/indexer/{id}")).await;
+    assert_eq!(fetched.status(), StatusCode::OK);
+    let fetched = response_json(fetched).await;
+    assert_eq!(fetched["id"], id);
+    assert_eq!(fetched["fields"][2]["value"], "********");
+
+    let listed = get_request(&app, "/api/v1/indexer").await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    let listed = response_json(listed).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+
+    let update_body = serde_json::json!({
+        "id": 999,
+        "name": "NZB B (Prowlarr)",
+        "priority": 40,
+        "fields": [
+            {"order": 0, "name": "apiKey", "value": "********"},
+            {"order": 1, "name": "categories", "value": [3000]}
+        ]
+    })
+    .to_string();
+    let update = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}?forceSave=true"),
+        update_body,
+    )
+    .await;
+    assert_eq!(update.status(), StatusCode::ACCEPTED);
+    let update_location = update
+        .headers()
+        .get(header::LOCATION)
+        .expect("location header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(update_location, format!("/api/v1/indexer/{id}"));
+    let updated = response_json(update).await;
+    assert_eq!(updated["id"], id);
+    assert_eq!(updated["name"], "NZB B (Prowlarr)");
+    assert_eq!(updated["priority"], 40);
+    let fields = updated["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0]["name"], "apiKey");
+    assert_eq!(fields[0]["value"], "********");
+    assert_eq!(fields[1]["name"], "categories");
+    assert_eq!(fields[1]["value"], serde_json::json!([3000]));
+
+    // A second masked update proves the original secret value was preserved.
+    let update_again = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        serde_json::json!({
+            "fields": [{"name": "apiKey", "value": "********"}]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(update_again.status(), StatusCode::ACCEPTED);
+
+    let deleted = delete_request(&app, &format!("/api/v1/indexer/{id}")).await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+    assert_eq!(response_json(deleted).await, serde_json::json!({}));
+
+    let missing = get_request(&app, &format!("/api/v1/indexer/{id}")).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let missing = response_json(missing).await;
+    assert!(missing["message"].is_string());
+
+    let missing_delete = delete_request(&app, &format!("/api/v1/indexer/{id}")).await;
+    assert_eq!(missing_delete.status(), StatusCode::NOT_FOUND);
+
+    let missing_update = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        r#"{"name":"Nope"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(missing_update.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn indexer_masking_and_placeholder_rules() {
+    let app = test_app().await;
+
+    let rejected = post_json(
+        &app,
+        "/api/v1/indexer",
+        prowlarr_indexer_body("Placeholder", "Newznab", "********"),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(rejected).await;
+    assert!(errors.as_array().unwrap().iter().any(|error| {
+        error["propertyName"]
+            .as_str()
+            .unwrap()
+            .starts_with("fields")
+            && error["errorMessage"]
+                .as_str()
+                .unwrap()
+                .contains("requires a value")
+    }));
+    assert_eq!(
+        response_json(get_request(&app, "/api/v1/indexer").await)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let create_body = serde_json::json!({
+        "name": "Secrets",
+        "implementation": "Newznab",
+        "fields": [
+            {"order": 0, "name": "baseUrl", "value": "http://example.invalid/"},
+            {"order": 1, "name": "apiKey", "value": "real-secret"},
+            {"order": 2, "name": "password", "value": "hunter2"},
+            {"order": 3, "name": "emptyToken", "value": ""}
+        ]
+    })
+    .to_string();
+    let create = post_json(&app, "/api/v1/indexer", create_body).await;
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let created = response_json(create).await;
+    let id = created["id"].as_i64().unwrap();
+    let raw = created.to_string();
+    assert!(!raw.contains("real-secret"));
+    assert!(!raw.contains("hunter2"));
+    let fields = created["fields"].as_array().unwrap();
+    assert_eq!(fields[0]["value"], "http://example.invalid/");
+    assert_eq!(fields[1]["value"], "********");
+    assert_eq!(fields[2]["value"], "********");
+    assert_eq!(fields[3]["value"], "");
+
+    // Omitted fields preserve existing stored values.
+    let update = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        r#"{"priority":30}"#.to_string(),
+    )
+    .await;
+    assert_eq!(update.status(), StatusCode::ACCEPTED);
+    let updated = response_json(update).await;
+    assert_eq!(updated["priority"], 30);
+    assert_eq!(updated["fields"].as_array().unwrap().len(), 4);
+    assert_eq!(updated["fields"][1]["value"], "********");
+
+    // Masked password resolves against the stored value.
+    let update = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        serde_json::json!({
+            "fields": [
+                {"name": "password", "value": "********"},
+                {"name": "apiKey", "value": "********"},
+                {"name": "emptyToken", "value": "********"}
+            ]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(update.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(update).await;
+    assert!(errors.as_array().unwrap().iter().any(|error| {
+        error["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("emptyToken")
+    }));
+}
+
+#[tokio::test]
+async fn indexer_rejects_generated_config_contract_over_limit() {
+    let app = test_app().await;
+    let implementation = "a".repeat(100);
+    let body = serde_json::json!({
+        "name": "Long Implementation",
+        "implementation": implementation,
+        "fields": [{"name": "baseUrl", "value": "http://example.invalid"}]
+    })
+    .to_string();
+    let create = post_json(&app, "/api/v1/indexer", body.clone()).await;
+    assert_eq!(create.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(create).await;
+    assert!(errors.as_array().unwrap().iter().any(|error| {
+        error["propertyName"] == "configContract"
+            && error["errorMessage"] == "ConfigContract must not exceed 100 characters"
+    }));
+
+    let probe = post_json(&app, "/api/v1/indexer/test", body.clone()).await;
+    assert_eq!(probe.status(), StatusCode::BAD_REQUEST);
+
+    let explicit = serde_json::json!({
+        "name": "Long Implementation",
+        "implementation": implementation,
+        "configContract": "CustomSettings",
+        "fields": [{"name": "baseUrl", "value": "http://example.invalid"}]
+    })
+    .to_string();
+    let created = post_json(&app, "/api/v1/indexer", explicit).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = response_json(created).await;
+    assert_eq!(created["configContract"], "CustomSettings");
+}
+
+#[tokio::test]
+async fn indexer_validation_errors_use_failure_arrays() {
+    let app = test_app().await;
+
+    let create = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"My Indexer","implementation":"Newznab"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(create.status(), StatusCode::CREATED);
+    let id = response_json(create).await["id"].as_i64().unwrap();
+
+    let duplicate = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"my indexer","implementation":"Newznab"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(duplicate).await;
+    assert!(errors.as_array().unwrap().iter().any(|error| {
+        error["propertyName"] == "name"
+            && error["errorMessage"].is_string()
+            && error["severity"] == "error"
+    }));
+
+    let invalid = post_json(
+        &app,
+        "/api/v1/indexer",
+        serde_json::json!({
+            "name": "  ",
+            "implementation": "  ",
+            "configContract": "  ",
+            "priority": 0,
+            "tags": [1, -1],
+            "fields": [
+                {"name": "apiKey", "value": "x"},
+                {"name": "APIKEY", "value": "y"},
+                {"name": "", "value": "z"},
+                {"name": "badOrder", "order": "first", "value": 1},
+                "not-an-object"
+            ]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let errors = response_json(invalid).await;
+    let errors = errors.as_array().unwrap();
+    for property in [
+        "name",
+        "implementation",
+        "configContract",
+        "priority",
+        "tags",
+    ] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error["propertyName"] == property && error["severity"] == "error"),
+            "missing validation error for {property}"
+        );
+    }
+    for index in [1, 2, 3, 4] {
+        let prefix = format!("fields[{index}]");
+        assert!(
+            errors.iter().any(|error| error["propertyName"]
+                .as_str()
+                .is_some_and(|property| property.starts_with(&prefix))),
+            "missing validation error for {prefix}"
+        );
+    }
+
+    let bad_priority = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"Other","implementation":"Newznab","priority":51}"#.to_string(),
+    )
+    .await;
+    assert_eq!(bad_priority.status(), StatusCode::BAD_REQUEST);
+
+    let update_duplicate = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        r#"{"name":"MY INDEXER"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(update_duplicate.status(), StatusCode::ACCEPTED);
+
+    let update_bad = put_json(
+        &app,
+        &format!("/api/v1/indexer/{id}"),
+        r#"{"priority":100,"tags":[-5]}"#.to_string(),
+    )
+    .await;
+    assert_eq!(update_bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn indexer_schema_templates_and_protocols() {
+    let app = test_app().await;
+
+    let schema = get_request(&app, "/api/v1/indexer/schema").await;
+    assert_eq!(schema.status(), StatusCode::OK);
+    let schema = response_json(schema).await;
+    let templates = schema.as_array().unwrap();
+    assert_eq!(templates.len(), 2);
+    assert_eq!(templates[0]["id"], 0);
+    assert_eq!(templates[0]["name"], "Newznab");
+    assert_eq!(templates[0]["implementation"], "Newznab");
+    assert_eq!(templates[0]["implementationName"], "Newznab");
+    assert_eq!(templates[0]["configContract"], "NewznabSettings");
+    assert_eq!(templates[0]["protocol"], "usenet");
+    assert_eq!(templates[0]["priority"], 25);
+    assert_eq!(templates[0]["downloadClientId"], 0);
+    let fields = templates[0]["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields[0]["order"], 0);
+    assert_eq!(fields[0]["name"], "baseUrl");
+    assert_eq!(fields[0]["value"], "");
+    assert_eq!(fields[1]["name"], "apiPath");
+    assert_eq!(fields[1]["value"], "/api");
+    assert_eq!(fields[2]["name"], "apiKey");
+    assert_eq!(fields[2]["value"], "");
+    assert_eq!(fields[3]["name"], "categories");
+    assert_eq!(fields[3]["value"], serde_json::json!([]));
+    assert_eq!(templates[1]["name"], "Torznab");
+    assert_eq!(templates[1]["implementation"], "Torznab");
+    assert_eq!(templates[1]["configContract"], "TorznabSettings");
+    assert_eq!(templates[1]["protocol"], "torrent");
+
+    let torznab = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"Tor","implementation":"torznab"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(torznab.status(), StatusCode::CREATED);
+    let torznab = response_json(torznab).await;
+    assert_eq!(torznab["implementation"], "Torznab");
+    assert_eq!(torznab["implementationName"], "Torznab");
+    assert_eq!(torznab["configContract"], "TorznabSettings");
+    assert_eq!(torznab["protocol"], "torrent");
+
+    let custom_torznab = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"Custom Tor","implementation":"Custom","configContract":"CustomTorznabSettings"}"#
+            .to_string(),
+    )
+    .await;
+    assert_eq!(custom_torznab.status(), StatusCode::CREATED);
+    let custom_torznab = response_json(custom_torznab).await;
+    assert_eq!(custom_torznab["implementation"], "Custom");
+    assert_eq!(custom_torznab["protocol"], "torrent");
+
+    let custom_usenet = post_json(
+        &app,
+        "/api/v1/indexer",
+        r#"{"name":"Custom Usenet","implementation":"Custom"}"#.to_string(),
+    )
+    .await;
+    assert_eq!(custom_usenet.status(), StatusCode::CREATED);
+    let custom_usenet = response_json(custom_usenet).await;
+    assert_eq!(custom_usenet["configContract"], "CustomSettings");
+    assert_eq!(custom_usenet["protocol"], "usenet");
+
+    // Case-insensitive ordering by name then id.
+    let list = get_request(&app, "/api/v1/indexer").await;
+    let list = response_json(list).await;
+    let names: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|indexer| indexer["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Custom Tor", "Custom Usenet", "Tor"]);
+}
+
+#[tokio::test]
+async fn indexer_test_endpoint_validates_without_persisting() {
+    let app = test_app().await;
+
+    let test_response = post_json(
+        &app,
+        "/api/v1/indexer/test",
+        prowlarr_indexer_body("Test Only", "Newznab", "test-secret"),
+    )
+    .await;
+    assert_eq!(test_response.status(), StatusCode::OK);
+    let tested = response_json(test_response).await;
+    assert_eq!(tested["id"], 0);
+    assert_eq!(tested["name"], "Test Only");
+    assert_eq!(tested["fields"][2]["value"], "********");
+    assert!(!tested.to_string().contains("test-secret"));
+
+    let list = response_json(get_request(&app, "/api/v1/indexer").await).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    let invalid = post_json(
+        &app,
+        "/api/v1/indexer/test",
+        r#"{"name":"","implementation":""}"#.to_string(),
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert!(response_json(invalid).await.is_array());
+
+    let create = post_json(
+        &app,
+        "/api/v1/indexer",
+        prowlarr_indexer_body("Existing", "Newznab", "existing-secret"),
+    )
+    .await;
+    let created = response_json(create).await;
+    let id = created["id"].as_i64().unwrap();
+    let added = created["added"].as_str().unwrap().to_string();
+
+    let test_existing = post_json(
+        &app,
+        "/api/v1/indexer/test",
+        serde_json::json!({
+            "id": id,
+            "name": "Renamed In Test",
+            "fields": [
+                {"name": "apiKey", "value": "********"},
+                {"name": "categories", "value": [4000]}
+            ]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(test_existing.status(), StatusCode::OK);
+    let tested = response_json(test_existing).await;
+    assert_eq!(tested["id"], id);
+    assert_eq!(tested["name"], "Renamed In Test");
+    assert_eq!(tested["added"], added);
+    assert_eq!(tested["fields"][0]["value"], "********");
+
+    let still_existing =
+        response_json(get_request(&app, &format!("/api/v1/indexer/{id}")).await).await;
+    assert_eq!(still_existing["name"], "Existing");
+    assert_eq!(
+        still_existing["fields"][3]["value"],
+        serde_json::json!([2000, 5000])
+    );
+
+    let test_missing_masked = post_json(
+        &app,
+        "/api/v1/indexer/test",
+        serde_json::json!({
+            "id": 999,
+            "name": "Missing",
+            "implementation": "Newznab",
+            "fields": [{"name": "apiKey", "value": "********"}]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(test_missing_masked.status(), StatusCode::BAD_REQUEST);
+
+    let test_missing = post_json(
+        &app,
+        "/api/v1/indexer/test",
+        serde_json::json!({
+            "id": 999,
+            "name": "Missing",
+            "implementation": "Newznab",
+            "fields": [{"name": "apiKey", "value": "real"}]
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(test_missing.status(), StatusCode::OK);
+    let tested = response_json(test_missing).await;
+    assert_eq!(tested["id"], 999);
+    assert_eq!(tested["fields"][0]["value"], "********");
+
+    let list = response_json(get_request(&app, "/api/v1/indexer").await).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
 }

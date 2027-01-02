@@ -1,7 +1,9 @@
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::services::albums::{CreateAlbumInput, UpdateAlbumInput};
 use crate::services::artists::{CreateArtistInput, UpdateArtistInput};
+use crate::services::indexers::IndexerInputData;
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -110,4 +112,38 @@ impl AlbumInput {
 #[serde(rename_all = "camelCase")]
 pub struct ListAlbumsQuery {
     pub artist_id: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexerInput {
+    pub id: Option<i64>,
+    pub name: Option<String>,
+    pub implementation: Option<String>,
+    pub config_contract: Option<String>,
+    pub enable_rss: Option<bool>,
+    pub enable_automatic_search: Option<bool>,
+    pub enable_interactive_search: Option<bool>,
+    pub priority: Option<i64>,
+    pub download_client_id: Option<i64>,
+    pub tags: Option<Vec<i64>>,
+    pub fields: Option<Vec<Value>>,
+}
+
+impl IndexerInput {
+    pub fn into_service_input(self) -> IndexerInputData {
+        IndexerInputData {
+            id: self.id,
+            name: self.name,
+            implementation: self.implementation,
+            config_contract: self.config_contract,
+            enable_rss: self.enable_rss,
+            enable_automatic_search: self.enable_automatic_search,
+            enable_interactive_search: self.enable_interactive_search,
+            priority: self.priority,
+            download_client_id: self.download_client_id,
+            tags: self.tags,
+            fields: self.fields,
+        }
+    }
 }
